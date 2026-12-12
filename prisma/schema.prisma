@@ -1,0 +1,743 @@
+// Prisma Schema for MedCore Direct — B2B Healthcare Procurement & Quick-Commerce Platform
+// Architecture: Direct Distribution First (Single Seller of Record in MVP)
+// Future-ready: Optional sellerId hooks on InventoryBatch & OrderItem for Phase 2+ Marketplace
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  CUSTOMER
+  SUPER_ADMIN
+  COMPLIANCE_ADMIN
+  PROCUREMENT_ADMIN
+  OPS_ADMIN
+}
+
+enum EstablishmentType {
+  DIAGNOSTIC_LAB
+  PATHOLOGY_LAB
+  HOSPITAL
+  NURSING_HOME
+  CLINIC
+  INDEPENDENT_PRACTITIONER
+  SAMPLE_COLLECTION_CENTRE
+  VETERINARY_CLINIC
+  VETERINARY_HOSPITAL
+  OTHER_HEALTHCARE
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+  NOT_REQUIRED
+}
+
+enum RegulatoryClass {
+  GENERAL_CONSUMABLE
+  MEDICAL_DEVICE
+  IVD_DEVICE
+  DRUG
+  REAGENT_DRUG
+  VETERINARY_PRODUCT
+  LAB_CHEMICAL
+  OTHER_REGULATED
+}
+
+enum ProductApprovalStatus {
+  DRAFT
+  PENDING_COMPLIANCE
+  APPROVED
+  BLOCKED
+  RECALLED
+}
+
+enum BatchQcStatus {
+  PENDING
+  PASSED
+  QUARANTINED
+  RECALLED
+  EXPIRED
+}
+
+enum StockMovementType {
+  INWARD
+  OUTWARD
+  RESERVE
+  RELEASE
+  ADJUSTMENT
+  RETURN
+  RECALL
+}
+
+enum PurchaseOrderStatus {
+  DRAFT
+  ISSUED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum DeliveryTier {
+  STANDARD
+  EXPRESS
+  URGENT
+}
+
+enum DeliveryProvider {
+  MANUAL
+  RAPIDO_PARCEL
+  UBER_PARCEL
+  OTHER
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  PROCESSING
+  PACKED
+  DISPATCHED
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+enum CouponRedemptionStatus {
+  RESERVED
+  REDEEMED
+  RELEASED
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+// ============================================================================
+// GEOGRAPHY, WAREHOUSES & SERVICEABLE PIN CODES
+// ============================================================================
+
+model Warehouse {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  city         String
+  state        String
+  address      String
+  pincode      String
+  isActive     Boolean  @default(true)
+  isDemo       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  pincodes       ServiceablePincode[]
+  batches        InventoryBatch[]
+  purchaseOrders PurchaseOrder[]
+  orders         Order[]
+}
+
+model ServiceablePincode {
+  id                  String   @id @default(cuid())
+  pincode             String   @unique
+  areaName            String
+  city                String
+  state               String
+  warehouseId         String
+  warehouse           Warehouse @relation(fields: [warehouseId], references: [id])
+  standardDeliveryFee Decimal  @db.Decimal(10, 2)
+  expressDeliveryFee  Decimal  @db.Decimal(10, 2)
+  urgentDeliveryFee   Decimal  @db.Decimal(10, 2)
+  expressAvailable    Boolean  @default(false)
+  urgentAvailable     Boolean  @default(false)
+  standardEtaText     String   @default("Within 24 hours")
+  expressEtaText      String   @default("5-8 hours")
+  urgentEtaText       String   @default("2-5 hours")
+  isActive            Boolean  @default(true)
+  isDemo              Boolean  @default(false)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+// ============================================================================
+// USERS, ROLES & CUSTOMER PROFILES
+// ============================================================================
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  mobile       String    @unique
+  passwordHash String
+  fullName     String
+  role         UserRole  @default(CUSTOMER)
+  isActive     Boolean   @default(true)
+  isDemo       Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  customerProfile CustomerProfile?
+  auditLogs       AuditLog[]
+  ticketsAssigned SupportTicket[] @relation("AssignedAdmin")
+}
+
+model CustomerProfile {
+  id                  String             @id @default(cuid())
+  userId              String             @unique
+  user                User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessName        String
+  establishmentType   EstablishmentType
+  ownerName           String
+  purchaseManagerName String?
+  gstin               String?
+  licenceNumber       String?
+  verificationStatus  VerificationStatus @default(PENDING)
+  codEnabled          Boolean            @default(false)
+  creditEnabled       Boolean            @default(false)
+  isDemo              Boolean            @default(false)
+  createdAt           DateTime           @default(now())
+  updatedAt           DateTime           @updatedAt
+
+  addresses        CustomerAddress[]
+  verificationDocs CustomerVerificationDoc[]
+  cartItems        CartItem[]
+  orders           Order[]
+  couponRedemptions CouponRedemption[]
+  savedLists       SavedProcurementList[]
+  wishlistItems    WishlistItem[]
+  tickets          SupportTicket[]
+  priceSlabs       ProductPriceSlab[]
+}
+
+model CustomerAddress {
+  id           String          @id @default(cuid())
+  customerId   String
+  customer     CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  label        String          @default("Primary Facility")
+  addressLine1 String
+  addressLine2 String?
+  city         String
+  state        String
+  pincode      String
+  isDefault    Boolean         @default(false)
+  createdAt    DateTime        @default(now())
+
+  orders Order[]
+}
+
+model CustomerVerificationDoc {
+  id         String             @id @default(cuid())
+  customerId String
+  customer   CustomerProfile    @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  docType    String
+  fileUrl    String
+  status     VerificationStatus @default(PENDING)
+  reviewedBy String?
+  reviewedAt DateTime?
+  createdAt  DateTime           @default(now())
+}
+
+// ============================================================================
+// CATALOGUE, VARIANTS & REGULATORY COMPLIANCE
+// ============================================================================
+
+model Category {
+  id          String     @id @default(cuid())
+  name        String
+  slug        String     @unique
+  description String?
+  iconName    String?
+  parentId    String?
+  parent      Category?  @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children    Category[] @relation("CategoryHierarchy")
+  sortOrder   Int        @default(0)
+  isActive    Boolean    @default(true)
+  isDemo      Boolean    @default(false)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  products Product[]
+}
+
+model Brand {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  isActive  Boolean  @default(true)
+  isDemo    Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  products Product[]
+}
+
+model Manufacturer {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  country     String   @default("India")
+  licenceInfo String?
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  products Product[]
+}
+
+model Product {
+  id              String                @id @default(cuid())
+  name            String
+  slug            String                @unique
+  description     String?
+  categoryId      String
+  category        Category              @relation(fields: [categoryId], references: [id])
+  brandId         String
+  brand           Brand                 @relation(fields: [brandId], references: [id])
+  manufacturerId  String
+  manufacturer    Manufacturer          @relation(fields: [manufacturerId], references: [id])
+  hsnCode         String?
+  gstRate         Decimal               @db.Decimal(5, 2) @default(12.00)
+  regulatoryClass RegulatoryClass       @default(GENERAL_CONSUMABLE)
+  approvalStatus  ProductApprovalStatus @default(DRAFT)
+  isPublished     Boolean               @default(false)
+  isFeatured      Boolean               @default(false)
+  imageUrl        String?
+  isDemo          Boolean               @default(false)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+
+  variants         ProductVariant[]
+  regulatoryRecord ProductRegulatoryRecord?
+}
+
+model ProductRegulatoryRecord {
+  id                 String    @id @default(cuid())
+  productId          String    @unique
+  product            Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  licenceRequired    Boolean   @default(false)
+  licenceType        String?
+  licenceNumber      String?
+  issuingAuthority   String?
+  validFrom          DateTime?
+  validUntil         DateTime?
+  importerDetails    String?
+  approvalReference  String?
+  recallStatus       String?
+  notes              String?
+  reviewedBy         String?
+  reviewedAt         DateTime?
+  updatedAt          DateTime  @updatedAt
+}
+
+model ProductVariant {
+  id                 String   @id @default(cuid())
+  productId          String
+  product            Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku                String   @unique
+  variantName        String
+  packSizeLabel      String
+  unitsPerPack       Int      @default(1)
+  unitOfMeasure      String   @default("piece")
+  moq                Int      @default(1)
+  material           String?
+  size               String?
+  powderedSpec       String?
+  sterileSpec        String?
+  specificationsJson Json?
+  returnPolicy       String   @default("7-day replacement for damaged/defective sealed packs")
+  sellingPrice       Decimal  @db.Decimal(10, 2)
+  promoPrice         Decimal? @db.Decimal(10, 2)
+  minSellingPrice    Decimal? @db.Decimal(10, 2)
+  lowStockThreshold  Int      @default(10)
+  imageUrl           String?
+  isActive           Boolean  @default(true)
+  isDemo             Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  priceSlabs     ProductPriceSlab[]
+  supplierQuotes SupplierQuote[]
+  poItems        PurchaseOrderItem[]
+  batches        InventoryBatch[]
+  comboItems     ComboBundleItem[]
+  cartItems      CartItem[]
+  orderItems     OrderItem[]
+  wishlistItems  WishlistItem[]
+}
+
+model ProductPriceSlab {
+  id         String           @id @default(cuid())
+  variantId  String
+  variant    ProductVariant   @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  customerId String?
+  customer   CustomerProfile? @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  minQty     Int
+  maxQty     Int?
+  unitPrice  Decimal          @db.Decimal(10, 2)
+  createdAt  DateTime         @default(now())
+}
+
+// ============================================================================
+// INTERNAL PROCUREMENT & SUPPLIERS (ADMIN-ONLY)
+// ============================================================================
+
+model Supplier {
+  id                 String             @id @default(cuid())
+  businessName       String
+  contactPerson      String
+  phone              String
+  email              String?
+  address            String
+  gstin              String?
+  licencesJson       Json?
+  categoriesSupplied String[]
+  brandsSupplied     String[]
+  paymentTerms       String?
+  deliveryTerms      String?
+  moqNotes           String?
+  returnPolicy       String?
+  verificationStatus VerificationStatus @default(PENDING)
+  isDemo             Boolean            @default(false)
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  quotes         SupplierQuote[]
+  purchaseOrders PurchaseOrder[]
+  batches        InventoryBatch[]
+}
+
+model SupplierQuote {
+  id            String         @id @default(cuid())
+  supplierId    String
+  supplier      Supplier       @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  variantId     String
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  purchasePrice Decimal        @db.Decimal(10, 2)
+  packSize      String
+  moq           Int            @default(1)
+  leadTimeDays  Int            @default(2)
+  returnTerms   String?
+  validUntil    DateTime?
+  notes         String?
+  createdAt     DateTime       @default(now())
+}
+
+model PurchaseOrder {
+  id          String              @id @default(cuid())
+  poNumber    String              @unique
+  supplierId  String
+  supplier    Supplier            @relation(fields: [supplierId], references: [id])
+  warehouseId String
+  warehouse   Warehouse           @relation(fields: [warehouseId], references: [id])
+  status      PurchaseOrderStatus @default(DRAFT)
+  totalAmount Decimal             @db.Decimal(12, 2)
+  createdBy   String
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  items PurchaseOrderItem[]
+}
+
+model PurchaseOrderItem {
+  id               String         @id @default(cuid())
+  purchaseOrderId  String
+  purchaseOrder    PurchaseOrder  @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variantId        String
+  variant          ProductVariant @relation(fields: [variantId], references: [id])
+  orderedQty       Int
+  unitPurchaseCost Decimal        @db.Decimal(10, 2)
+  receivedQty      Int            @default(0)
+}
+
+// ============================================================================
+// BATCH-LEVEL INVENTORY & FEFO TRACEABILITY
+// ============================================================================
+
+model InventoryBatch {
+  id                    String        @id @default(cuid())
+  variantId             String
+  variant               ProductVariant @relation(fields: [variantId], references: [id])
+  warehouseId           String
+  warehouse             Warehouse     @relation(fields: [warehouseId], references: [id])
+  supplierId            String?
+  supplier              Supplier?     @relation(fields: [supplierId], references: [id])
+  sellerId              String?       // NULL = Direct Distribution; reserved for future marketplace
+  batchNumber           String
+  mfgDate               DateTime?
+  expiryDate            DateTime?
+  qtyPurchased          Int
+  qtyAvailable          Int
+  qtyReserved           Int           @default(0)
+  purchasePrice         Decimal       @db.Decimal(10, 2)
+  procurementInvoiceRef String?
+  receivedAt            DateTime      @default(now())
+  qcStatus              BatchQcStatus @default(PASSED)
+  isDemo                Boolean       @default(false)
+
+  movements   StockMovement[]
+  allocations OrderBatchAllocation[]
+
+  @@index([variantId, warehouseId, expiryDate])
+}
+
+model StockMovement {
+  id            String            @id @default(cuid())
+  batchId       String
+  batch         InventoryBatch    @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  type          StockMovementType
+  quantity      Int
+  referenceType String?
+  referenceId   String?
+  actorId       String?
+  notes         String?
+  createdAt     DateTime          @default(now())
+}
+
+// ============================================================================
+// HEALTHCARE COMBOS & BUNDLES
+// ============================================================================
+
+model ComboBundle {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  targetRole  String?
+  bundlePrice Decimal  @db.Decimal(10, 2)
+  imageUrl    String?
+  isActive    Boolean  @default(true)
+  isDemo      Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  items      ComboBundleItem[]
+  cartItems  CartItem[]
+  orderItems OrderItem[]
+}
+
+model ComboBundleItem {
+  id        String         @id @default(cuid())
+  comboId   String
+  combo     ComboBundle    @relation(fields: [comboId], references: [id], onDelete: Cascade)
+  variantId String
+  variant   ProductVariant @relation(fields: [variantId], references: [id])
+  quantity  Int            @default(1)
+}
+
+// ============================================================================
+// CART, ORDERS, COUPONS, DELIVERY & INVOICING
+// ============================================================================
+
+model CartItem {
+  id         String          @id @default(cuid())
+  customerId String
+  customer   CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  variantId  String?
+  variant    ProductVariant? @relation(fields: [variantId], references: [id])
+  comboId    String?
+  combo      ComboBundle?    @relation(fields: [comboId], references: [id])
+  quantity   Int             @default(1)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+}
+
+model Coupon {
+  id                  String       @id @default(cuid())
+  code                String       @unique
+  description         String?
+  discountType        DiscountType
+  discountValue       Decimal      @db.Decimal(10, 2)
+  maxDiscount         Decimal?     @db.Decimal(10, 2)
+  minCartValue        Decimal      @db.Decimal(10, 2) @default(0)
+  maxTotalRedemptions Int?
+  perCustomerLimit    Int          @default(1)
+  newCustomerOnly     Boolean      @default(false)
+  validFrom           DateTime
+  validUntil          DateTime
+  isActive            Boolean      @default(true)
+  createdAt           DateTime     @default(now())
+
+  redemptions CouponRedemption[]
+  orders      Order[]
+}
+
+model CouponRedemption {
+  id              String                 @id @default(cuid())
+  couponId        String
+  coupon          Coupon                 @relation(fields: [couponId], references: [id])
+  customerId      String
+  customer        CustomerProfile        @relation(fields: [customerId], references: [id])
+  orderId         String                 @unique
+  order           Order                  @relation(fields: [orderId], references: [id])
+  status          CouponRedemptionStatus @default(RESERVED)
+  discountApplied Decimal                @db.Decimal(10, 2)
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+}
+
+model Order {
+  id               String          @id @default(cuid())
+  orderNumber      String          @unique
+  customerId       String
+  customer         CustomerProfile @relation(fields: [customerId], references: [id])
+  addressId        String
+  address          CustomerAddress @relation(fields: [addressId], references: [id])
+  warehouseId      String
+  warehouse        Warehouse       @relation(fields: [warehouseId], references: [id])
+  status           OrderStatus     @default(PENDING_PAYMENT)
+  paymentStatus    PaymentStatus   @default(PENDING)
+  paymentProvider  String          @default("test")
+  paymentRef       String?
+  deliveryTier     DeliveryTier    @default(STANDARD)
+  subtotal         Decimal         @db.Decimal(12, 2)
+  discountAmount   Decimal         @db.Decimal(12, 2) @default(0)
+  taxableValue     Decimal         @db.Decimal(12, 2)
+  gstAmount        Decimal         @db.Decimal(12, 2)
+  deliveryCharge   Decimal         @db.Decimal(10, 2)
+  totalPayable     Decimal         @db.Decimal(12, 2)
+  couponId         String?
+  coupon           Coupon?         @relation(fields: [couponId], references: [id])
+  isDemo           Boolean         @default(false)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  items            OrderItem[]
+  delivery         DeliveryAssignment?
+  invoice          Invoice?
+  couponRedemption CouponRedemption?
+  tickets          SupportTicket[]
+}
+
+model OrderItem {
+  id         String          @id @default(cuid())
+  orderId    String
+  order      Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variantId  String?
+  variant    ProductVariant? @relation(fields: [variantId], references: [id])
+  comboId    String?
+  combo      ComboBundle?    @relation(fields: [comboId], references: [id])
+  sellerId   String?         // NULL = Direct Distribution; reserved for future marketplace
+  itemName   String
+  quantity   Int
+  unitPrice  Decimal         @db.Decimal(10, 2)
+  gstRate    Decimal         @db.Decimal(5, 2)
+  gstAmount  Decimal         @db.Decimal(10, 2)
+  lineTotal  Decimal         @db.Decimal(12, 2)
+
+  allocations OrderBatchAllocation[]
+}
+
+model OrderBatchAllocation {
+  id                String         @id @default(cuid())
+  orderItemId       String
+  orderItem         OrderItem      @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  batchId           String
+  batch             InventoryBatch @relation(fields: [batchId], references: [id])
+  quantityAllocated Int
+  createdAt         DateTime       @default(now())
+}
+
+model DeliveryAssignment {
+  id              String           @id @default(cuid())
+  orderId         String           @unique
+  order           Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider        DeliveryProvider @default(MANUAL)
+  trackingId      String?
+  partnerName     String?
+  partnerPhone    String?
+  estimatedWindow String
+  dispatchedAt    DateTime?
+  deliveredAt     DateTime?
+  notes           String?
+  updatedAt       DateTime         @updatedAt
+}
+
+model Invoice {
+  id               String   @id @default(cuid())
+  invoiceNumber    String   @unique
+  orderId          String   @unique
+  order            Order    @relation(fields: [orderId], references: [id])
+  companyLegalName String
+  companyGstin     String?
+  customerName     String
+  customerGstin    String?
+  subtotal         Decimal  @db.Decimal(12, 2)
+  discount         Decimal  @db.Decimal(12, 2)
+  taxableValue     Decimal  @db.Decimal(12, 2)
+  gstBreakupJson   Json
+  deliveryCharge   Decimal  @db.Decimal(10, 2)
+  totalAmount      Decimal  @db.Decimal(12, 2)
+  issuedAt         DateTime @default(now())
+}
+
+// ============================================================================
+// CUSTOMER LISTS, WISHLIST, SUPPORT & AUDIT
+// ============================================================================
+
+model SavedProcurementList {
+  id         String          @id @default(cuid())
+  customerId String
+  customer   CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  name       String
+  itemsJson  Json
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+}
+
+model WishlistItem {
+  id         String          @id @default(cuid())
+  customerId String
+  customer   CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  variantId  String
+  variant    ProductVariant  @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  createdAt  DateTime        @default(now())
+
+  @@unique([customerId, variantId])
+}
+
+model SupportTicket {
+  id              String          @id @default(cuid())
+  ticketNumber    String          @unique
+  customerId      String
+  customer        CustomerProfile @relation(fields: [customerId], references: [id])
+  orderId         String?
+  order           Order?          @relation(fields: [orderId], references: [id])
+  subject         String
+  message         String
+  status          TicketStatus    @default(OPEN)
+  assignedAdminId String?
+  assignedAdmin   User?           @relation("AssignedAdmin", fields: [assignedAdminId], references: [id])
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actorId    String?
+  actor      User?    @relation(fields: [actorId], references: [id])
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+  createdAt  DateTime @default(now())
+}
