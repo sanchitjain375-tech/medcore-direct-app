@@ -23,6 +23,7 @@ export default function LoginPage() {
       setError(data.error || "Login failed");
       return;
     }
+    window.dispatchEvent(new Event("medcore-auth-changed"));
     if (data.user.role === "CUSTOMER") {
       router.push("/dashboard");
     } else {
